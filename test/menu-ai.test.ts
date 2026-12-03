@@ -75,6 +75,33 @@ test('opnieuw voorstellen geeft andere gerechten (pas voorgestelde tellen minder
   assert.ok(overlap / 10 < 0.35, `gemiddeld ${Math.round(overlap * 10)}% dezelfde gerechten`);
 });
 
+test('vervangen met AI: een nieuw gerecht dat bij de rest van de week past', async () => {
+  const { app } = makeApp();
+  await app.setMeal({ date: '2026-11-12', recipeId: 'shakshuka', servings: 2 });
+  await app.setMeal({ date: '2026-11-13', recipeId: 'pasta-carbonara', servings: 2 });
+  const requests: MenuRequest[] = [];
+  app.menuPlanner = async input => { requests.push(input); return [{ date: '2026-11-12', name: 'Kip tikka masala', query: 'kip tikka masala', tags: ['kip', 'indiaas'] }]; };
+  app.webRecipe = async () => previewRecipe(tikka, app.catalog);
+
+  const r = await app.replaceMeals({ dates: ['2026-11-12'] });
+  assert.deepEqual(r.map(x => [x.from, x.to, x.how]), [['Shakshuka met pita', 'Kip tikka masala', 'ander recept']]);
+  const [req] = requests;
+  assert.deepEqual(req.dates.map(d => d.date), ['2026-11-12'], 'alleen de aangevinkte dag');
+  assert.ok(req.recent.includes('Spaghetti carbonara'), 'de rest van de week telt mee');
+  assert.deepEqual(req.rejected, ['Shakshuka met pita']);
+  assert.ok(!req.known.some(k => k.id === 'shakshuka'), 'het weggeklikte gerecht staat niet tussen de bekende recepten');
+  const meal = app.store.meal('2026-11-12')!;
+  assert.deepEqual([app.catalog.recipe(meal.recipeId)!.source, meal.status, meal.servings], ['web', 'proposed', 2]);
+  assert.equal(app.store.meal('2026-11-13')!.recipeId, 'pasta-carbonara', 'de rest blijft staan');
+
+  // Geeft de AI niets bruikbaars, dan kiest Weekmand zelf; niet het huidige en niet het weggeklikte gerecht.
+  app.menuPlanner = async () => null;
+  const tikkaId = meal.recipeId;
+  const [again] = await app.replaceMeals({ dates: ['2026-11-12'] });
+  assert.equal(again.from, 'Kip tikka masala');
+  assert.ok(!['shakshuka', tikkaId].includes(app.store.meal('2026-11-12')!.recipeId));
+});
+
 test('receptensite: links uit de zoekresultaten, in volgorde en zonder dubbele', () => {
   const html = `<nav><a href="https://www.lekkerensimpel.com/bakken/">Bakken</a></nav>
     <a href="https://www.lekkerensimpel.com/kip-tikka-masala/" rel="bookmark" class="post-item__anchor"><h2>Kip tikka masala</h2></a>
