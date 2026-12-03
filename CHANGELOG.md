@@ -2,6 +2,12 @@
 
 Per versie in gewone taal wat er voor jullie verandert. Nieuwste bovenaan. Het updatevenster in Weekmand laat deze punten zien.
 
+## 2.6.0 — 3 december 2026
+
+- Vervangen vraagt nu de AI om een nieuw gerecht dat bij de rest van de week past. Weekmand zoekt het recept op een receptensite of laat de AI het schrijven. Zonder AI, of als die niets bruikbaars geeft, kiest Weekmand uit jullie eigen recepten.
+- Weekmand onthoudt wat jullie wegklikken: een gerecht dat de afgelopen drie weken is vervangen, komt niet steeds terug. Geen carbonara vijf keer op een avond meer.
+- Nieuwe gerechten komen nu van twee receptensites: Lekker en Simpel en Leuke Recepten. Welke site eerst komt, wisselt per gerecht. Een recept dat maar half lijkt op wat de AI bedoelde ("Indische hutspot" voor hutspot met rookworst), neemt Weekmand niet meer; dan schrijft de AI het recept.
+
 ## 2.5.0 — 15 november 2026
 
 - Lastige productkeuzes weegt de AI nu af, met de gerechten erbij. Voor roerbakgroenten in Aziatische gerechten kiest Weekmand bijvoorbeeld een Chinese wokmix in plaats van Hollandse roerbak. Past echt niets, dan kiest Weekmand niets en vraagt het voorstel jullie om een product.

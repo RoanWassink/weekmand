@@ -562,11 +562,12 @@ Roep beoordeel precies één keer aan met alle regels, elk met een korte reden i
       system: `Je stelt het avondeten voor een Nederlands huishouden samen. Kies voor elke gevraagde datum precies één gerecht.
 - Mix: een paar bekende recepten uit de lijst (vooral favorieten) en minstens de helft nieuwe gerechten die nog niet in de lijst staan, tenzij de wens iets anders vraagt.
 - Afwisseling: niet twee keer dezelfde keuken of hetzelfde vlees achter elkaar, geen gerecht dat recent gegeten is, niets wat is afgekeurd.
+- Wat in weggeklikt staat, wilde het huishouden kort geleden niet: stel dat niet voor, ook niets wat er sterk op lijkt (een andere carbonara, een andere Griekse salade).
 - Past bij het seizoen en de dag: doordeweeks vooral snel (hooguit 35 minuten), in het weekend mag het meer werk zijn. Kindvriendelijk als er kinderen zijn.
 - Houd je strikt aan het dieet en de uitsluitingen.
 - Een nieuw gerecht krijgt een gewone Nederlandse naam en een zoekterm van 2 tot 4 woorden waarmee je het op een Nederlandse receptensite vindt (bijvoorbeeld "kip tikka masala", "andijvie stamppot spekjes"). Tags uit: vegetarisch, vis, kip, rund, varken, gehakt, snel, kindvriendelijk, italiaans, aziatisch, mexicaans, hollands, indiaas, soep, ovenschotel.
 Roep menu precies één keer aan.`,
-      context: JSON.stringify({ vandaag: input.today, huishouden: input.household, wens: input.wish || undefined, recent_gegeten: input.recent, favorieten: input.favorites, afgekeurd: input.disliked, bekende_recepten: input.known }),
+      context: JSON.stringify({ vandaag: input.today, huishouden: input.household, wens: input.wish || undefined, recent_gegeten: input.recent, favorieten: input.favorites, afgekeurd: input.disliked, weggeklikt: input.rejected?.length ? input.rejected : undefined, bekende_recepten: input.known }),
       history: [],
       message: 'Stel het menu voor op: ' + input.dates.map(d => `${d.day} ${d.date}`).join(', '),
       tools: [{

@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import { normalize } from './catalog.ts';
 import type { Catalog } from './catalog.ts';
 import { check, Problem } from './errors.ts';
 import type { BaseUnit } from './types.ts';
@@ -250,15 +251,26 @@ export function previewRecipe(recipe: WebRecipe, catalog: Catalog): Preview {
   };
 }
 
-// ───────────── Zoeken op een receptensite ─────────────
+// ───────────── Zoeken op receptensites ─────────────
 
 /**
- * Nieuwe recepten zoeken voor het menuvoorstel. Lekker en Simpel heeft een gewone HTML-zoekpagina en
- * zet elk recept als schema.org/Recipe in de pagina; zo hoeven we niets na te bootsen.
+ * Nieuwe recepten zoeken voor het menuvoorstel en voor Vervangen. Deze sites hebben een gewone
+ * HTML-zoekpagina en zetten elk recept als schema.org/Recipe in de pagina; zo hoeven we niets na te
+ * bootsen. Getest op 3 december 2026: 24Kitchen, Jumbo, Uit Pauline's Keuken, Brenda Kookt,
+ * Kookmutsjes en Lekker Tafelen laden hun zoekresultaten met JavaScript; Eef Kookt Zo en Miljuschka
+ * weigeren automatische bezoekers (403). Die blokkade omzeilen we niet.
  */
-export const RECIPE_SITE = { name: 'Lekker en Simpel', host: 'www.lekkerensimpel.com', search: 'https://www.lekkerensimpel.com/?s=' };
+export type RecipeSite = { name: string; host: string; search: (query: string) => string; links: (html: string) => string[] };
+const plus = (query: string) => encodeURIComponent(query).replace(/%20/g, '+');
 
-/** De receptlinks uit de zoekresultaten, in volgorde. */
+/** Alle links in de pagina die aan het patroon voldoen, in volgorde en zonder dubbele. */
+function hrefs(html: string, pattern: RegExp): string[] {
+  const links: string[] = [];
+  for (const m of html.matchAll(/href="([^"]+)"/g)) if (pattern.test(m[1]) && !links.includes(m[1])) links.push(m[1]);
+  return links;
+}
+
+/** Lekker en Simpel: de receptlinks uit de zoekresultaten, in volgorde. */
 export function searchResults(html: string): string[] {
   const links: string[] = [];
   for (const tag of html.match(/<a\s[^>]*>/g) ?? []) {
@@ -269,17 +281,55 @@ export function searchResults(html: string): string[] {
   return links;
 }
 
-/** Zoek een gerecht en lees het eerste bruikbare recept (hooguit twee pagina's proberen). */
-export async function findWebRecipe(query: string, catalog: Catalog, fetcher: typeof fetch = fetch): Promise<Preview | null> {
+export const RECIPE_SITES: RecipeSite[] = [
+  { name: 'Lekker en Simpel', host: 'www.lekkerensimpel.com', search: q => 'https://www.lekkerensimpel.com/?s=' + plus(q), links: searchResults },
+  // Recepten staan onder /recepten/; overzichtspagina's ("stamppot-recepten") en tips niet.
+  { name: 'Leuke Recepten', host: 'www.leukerecepten.nl', search: q => 'https://www.leukerecepten.nl/?s=' + plus(q), links: html => hrefs(html, /^https:\/\/www\.leukerecepten\.nl\/recepten\/[a-z0-9-]+\/$/) },
+];
+
+/** De naam van de receptensite bij een link, als het een van onze sites is. */
+export function siteOf(url: string | undefined) {
+  try { return RECIPE_SITES.find(s => new URL(url ?? '').host === s.host)?.name; } catch { return undefined; }
+}
+
+const filler = new Set(['met', 'van', 'en', 'de', 'het', 'een', 'in', 'op', 'uit', 'recept']);
+/**
+ * Alleen links waarin meer dan de helft van de woorden uit de zoekterm staat, de beste eerst.
+ * Zoekpagina's tonen ook populaire of gesponsorde recepten, en "Indische hutspot" is geen
+ * "hutspot met rookworst": dan schrijft de AI liever het recept dat hij bedoelde.
+ */
+export function rankLinks(links: string[], query: string): string[] {
+  const words = normalize(query).split(' ').filter(w => w.length >= 3 && !filler.has(w));
+  return links.map((url, i) => {
+    let path = '';
+    try { path = new URL(url).pathname.toLowerCase(); } catch { /* geen geldige link */ }
+    return { url, i, score: words.filter(w => path.includes(w)).length };
+  }).filter(l => l.score > 0 && l.score * 2 > words.length).sort((a, b) => b.score - a.score || a.i - b.i).map(l => l.url);
+}
+
+/**
+ * Zoek een gerecht op de receptensites en lees het eerste bruikbare recept. Welke site eerst komt,
+ * wisselt per gerecht (meer afwisseling); per site hooguit twee pagina's, samen hooguit 25 seconden.
+ */
+export async function findWebRecipe(query: string, catalog: Catalog, fetcher: typeof fetch = fetch, sites = RECIPE_SITES): Promise<Preview | null> {
   const q = query.trim().slice(0, 60);
-  if (!q) return null;
-  const results = searchResults((await fetchPage(RECIPE_SITE.search + encodeURIComponent(q).replace(/%20/g, '+'), fetcher)).html);
-  for (const url of results.slice(0, 2)) {
+  if (!q || !sites.length) return null;
+  const start = [...normalize(q)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % sites.length;
+  const order = [...sites.slice(start), ...sites.slice(0, start)];
+  const deadline = Date.now() + 25_000;
+  for (const site of order) {
+    if (Date.now() > deadline) break;
+    let links: string[];
     try {
-      const page = await fetchPage(url, fetcher);
-      const recipe = extractRecipe(page.html, page.url);
-      if (recipe) return previewRecipe(recipe, catalog);
-    } catch { /* volgende resultaat */ }
+      links = rankLinks(site.links((await fetchPage(site.search(q), fetcher)).html), q);
+    } catch { continue; /* deze site is even niet bereikbaar: de volgende */ }
+    for (const url of links.slice(0, 2)) {
+      try {
+        const page = await fetchPage(url, fetcher);
+        const recipe = extractRecipe(page.html, page.url);
+        if (recipe) return previewRecipe(recipe, catalog);
+      } catch { /* volgende resultaat */ }
+    }
   }
   return null;
 }

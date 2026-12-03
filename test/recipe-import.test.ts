@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { extractRecipe, fetchPage, isoMinutes, parseLine, previewRecipe } from '../src/recipe-import.ts';
+import { extractRecipe, fetchPage, findWebRecipe, isoMinutes, parseLine, previewRecipe, rankLinks, RECIPE_SITES, siteOf } from '../src/recipe-import.ts';
 import { makeApp } from './helpers.ts';
 
 const page = `<!doctype html><html><head><title>Kip tikka</title>
@@ -76,4 +76,52 @@ test('links naar het eigen netwerk worden geweigerd, ook via doorverwijzing', as
   await assert.rejects(fetchPage('http://93.184.216.34/recept', fakeFetch), /eigen netwerk/);
   const ok = await fetchPage('https://8.8.8.8/recept', fakeFetch);
   assert.match(ok.html, /kip tikka/i);
+});
+
+test('receptensites: links die bij de zoekterm passen, Leuke Recepten en de sitenaam', () => {
+  assert.deepEqual(rankLinks(['https://x.nl/recepten/brownies/', 'https://x.nl/recepten/kip-korma/', 'https://x.nl/tikka-masala/', 'https://x.nl/recepten/snelle-kip-tikka-masala/', 'geen link'], 'Kip tikka masala met rijst'),
+    ['https://x.nl/recepten/snelle-kip-tikka-masala/']);
+  assert.deepEqual(rankLinks(['https://x.nl/kip-tikka/', 'https://x.nl/tikka-masala/', 'https://x.nl/kip-tikka-masala/'], 'kip tikka masala'),
+    ['https://x.nl/kip-tikka-masala/', 'https://x.nl/kip-tikka/', 'https://x.nl/tikka-masala/']);
+  // "Indische hutspot" is geen "hutspot met rookworst".
+  assert.deepEqual(rankLinks(['https://x.nl/indische-hutspot/', 'https://x.nl/hutspot-met-rookworst/'], 'hutspot rookworst'), ['https://x.nl/hutspot-met-rookworst/']);
+  const leuk = RECIPE_SITES.find(s => s.name === 'Leuke Recepten')!;
+  assert.deepEqual(leuk.links(`<a href="https://www.leukerecepten.nl/recepten/kip-tikka-masala/">a</a>
+    <a href="https://www.leukerecepten.nl/stamppot-recepten/">overzicht</a><a href="https://www.leukerecepten.nl/recepten/">alles</a>
+    <a href="https://www.leukerecepten.nl/recepten/kip-tikka-masala/">dubbel</a><a href="https://elders.nl/recepten/kip/">vreemd</a>`),
+  ['https://www.leukerecepten.nl/recepten/kip-tikka-masala/']);
+  assert.match(leuk.search('kip tikka masala'), /^https:\/\/www\.leukerecepten\.nl\/\?s=kip\+tikka\+masala$/);
+  assert.equal(siteOf('https://www.leukerecepten.nl/recepten/kip-tikka-masala/'), 'Leuke Recepten');
+  assert.equal(siteOf('https://www.lekkerensimpel.com/kip-tikka-masala/'), 'Lekker en Simpel');
+  assert.equal(siteOf('https://elders.nl/x/'), undefined);
+  assert.equal(siteOf(undefined), undefined);
+});
+
+test('receptensites: een site die hapert wordt overgeslagen, en welke site eerst komt wisselt per gerecht', async () => {
+  const { app } = makeApp();
+  const hits: string[] = [];
+  const fakeFetch = (async (url: URL) => {
+    hits.push(url.href);
+    if (url.hostname === '1.1.1.1') return new Response('kapot', { status: 500 });
+    if (url.pathname === '/') return new Response('<a href="https://8.8.8.8/recepten/brownies/">x</a><a href="https://8.8.8.8/recepten/snelle-kip-tikka-masala/">y</a>', { headers: { 'content-type': 'text/html' } });
+    return new Response(page, { headers: { 'content-type': 'text/html' } });
+  }) as typeof fetch;
+  const site = (name: string, host: string) => ({
+    name, host, search: (q: string) => `https://${host}/?s=${encodeURIComponent(q)}`,
+    links: (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]).filter(u => u.startsWith(`https://${host}/recepten/`)),
+  });
+  const sites = [site('Hapert', '1.1.1.1'), site('Werkt', '8.8.8.8')];
+  const found = await findWebRecipe('kip tikka masala', app.catalog, fakeFetch, sites);
+  assert.match(found!.name, /kip tikka masala/i);
+  assert.equal(found!.url, 'https://8.8.8.8/recepten/snelle-kip-tikka-masala/');
+  assert.ok(!hits.some(h => h.includes('brownies')), 'alleen links die bij de zoekterm passen');
+  assert.equal(await findWebRecipe('lasagne', app.catalog, fakeFetch, sites), null, 'niets wat past: geen recept');
+
+  const first = new Set<string>();
+  for (const q of ['kip korma', 'pompoensoep', 'andijvie stamppot', 'nasi goreng', 'lasagne', 'chili con carne']) {
+    hits.length = 0;
+    await findWebRecipe(q, app.catalog, fakeFetch, sites);
+    first.add(new URL(hits[0]).hostname);
+  }
+  assert.deepEqual([...first].sort(), ['1.1.1.1', '8.8.8.8']);
 });

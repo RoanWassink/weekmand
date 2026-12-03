@@ -24,7 +24,7 @@ test('gerechten vervangen: met opmerking past de AI het recept aan, het oude rec
   assert.ok(app.catalog.recipe(meal.recipeId)!.ingredients.some(i => i.key === 'kippenpoten'));
   assert.ok(app.catalog.recipe(old.id)!.ingredients.some(i => i.key === 'kippenbouten'), 'oude recept onveranderd');
 
-  // Zonder opmerking: een ander recept uit de catalogus, de AI wordt niet gevraagd.
+  // Zonder opmerking wordt niets aangepast: een ander recept (zonder AI-menuplanner uit de catalogus).
   const swap = await app.replaceMeals({ dates: ['2026-11-12'] });
   assert.equal(swap[0].how, 'ander recept');
   assert.notEqual(app.store.meal('2026-11-12')!.recipeId, 'shakshuka');
@@ -40,6 +40,27 @@ test('gerechten vervangen zonder AI: de opmerking geldt als wens', async () => {
   const r = await app.replaceMeals({ dates: ['2026-11-13'], note: 'iets met vis' });
   assert.equal(r[0].how, 'ander recept');
   assert.ok(app.catalog.recipe(app.store.meal('2026-11-13')!.recipeId)!.tags.includes('vis'));
+});
+
+test('vervangen onthoudt wat je wegklikte: dat komt drie weken niet terug', async () => {
+  const { app, clock } = makeApp();
+  app.store.saveMeal({ date: '2026-11-12', recipeId: 'shakshuka', servings: 2, status: 'proposed' });
+  const seen = ['shakshuka'];
+  for (let i = 0; i < 8; i++) {
+    await app.swapMeal('2026-11-12');
+    seen.push(app.store.meal('2026-11-12')!.recipeId);
+  }
+  assert.equal(new Set(seen).size, seen.length, `geen herhaling: ${seen.join(', ')}`);
+
+  // De AI hoort wat er is weggeklikt; na drie weken is dat vergeten.
+  const rejected: (string[] | undefined)[] = [];
+  app.menuPlanner = async input => { rejected.push(input.rejected); return null; };
+  await app.proposeMenu();
+  assert.equal(rejected[0]?.length, 8);
+  assert.ok(rejected[0]!.includes('Shakshuka met pita'));
+  clock.now += 22 * 86_400_000;
+  await app.proposeMenu();
+  assert.deepEqual(rejected[1], []);
 });
 
 test('recept aanpassen via Mistral, en de chattool adapt_meal', async t => {

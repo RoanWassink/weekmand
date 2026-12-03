@@ -22,7 +22,7 @@ import { AH_LOGIN_URL, AlbertHeijn } from './ah.ts';
 import type { AhDiscount, AhReceiptLine } from './ah.ts';
 import { Lidl } from './lidl.ts';
 import type { LidlLine } from './lidl.ts';
-import { extractRecipe, fetchPage, findWebRecipe, previewRecipe, RECIPE_SITE, recipeFromText } from './recipe-import.ts';
+import { extractRecipe, fetchPage, findWebRecipe, previewRecipe, recipeFromText, siteOf } from './recipe-import.ts';
 import type { Preview } from './recipe-import.ts';
 
 export const defaultHousehold: Household = { adults: 2, children: 0, toddlers: 0, budget: 80, vegetarian: false, exclude: [], days: 5 };
@@ -59,6 +59,8 @@ export type RecipeAdapter = (recipe: { name: string; minutes: number; steps: str
 export type MenuRequest = {
   today: string; dates: { date: string; day: string }[]; household: string; wish: string;
   recent: string[]; favorites: string[]; disliked: string[]; known: { id: string; name: string; tags: string[] }[];
+  /** Kort geleden weggeklikt (Vervangen): niet opnieuw voorstellen. */
+  rejected?: string[];
 };
 /** Per dag een bekend recept, of een nieuw gerecht met een zoekterm voor een receptensite. */
 export type MenuIdea = { date: string; recipeId: string } | { date: string; name: string; query: string; tags: string[] };
@@ -528,18 +530,20 @@ export class Weekmand {
     const wish = parseWish(input.wish ?? '', word => word.length > 2 ? this.catalog.resolve(word)?.key : undefined);
     // Pas voorgesteld (en weer vervangen): minder kans, zodat opnieuw voorstellen echt iets anders geeft.
     const proposed = this.#recentlyProposed();
+    // Kort geleden weggeklikt: de AI krijgt het niet te zien, zelf kiezen doet Weekmand het liefst niet.
+    const rejected = this.#recentlyRejected();
     let base = fixed;
     let note: string | undefined;
     if (input.ai !== false && this.menuPlanner && w.dates.some(d => !fixed[d])) {
       // De AI hoort ook wat pas is voorgesteld (en weer vervangen), zodat hij niet hetzelfde terugzet.
-      const ai = await this.#proposeWithAi(w.dates, fixed, input.wish ?? '', wish, [...recent, ...proposed]).catch(error => { console.error('Menu met AI:', (error as Error).message); return null; });
+      const ai = await this.#proposeWithAi(w.dates, fixed, input.wish ?? '', wish, [...recent, ...proposed], rejected).catch(error => { console.error('Menu met AI:', (error as Error).message); return null; });
       if (ai) { base = ai.chosen; note = ai.note; }
       else note = 'De AI gaf nu geen bruikbaar menu; Weekmand koos uit je eigen recepten.';
     }
     const chosen = proposeMenu({
       recipes: this.#withFavorites(this.catalog.recipes()), dates: w.dates, fixed: base, household: this.household, avoid: this.avoid, recent, wish,
       costPerPortion: r => this.recipeCost(r), ingredient: k => this.catalog.ingredient(k), seed: randomUUID(),
-      bonus: r => this.#ratingBonus(r, recent) - (proposed.has(r.id) ? 2.5 : 0),
+      bonus: r => this.#ratingBonus(r, recent) - (proposed.has(r.id) ? 2.5 : 0) - (rejected.has(r.id) ? 4 : 0),
     });
     const servings = portions(this.household);
     const added: string[] = [];
@@ -559,11 +563,20 @@ export class Weekmand {
     return new Set(this.store.get<{ id: string; at: number }[]>('proposalHistory', []).filter(p => this.now() - p.at >= 0 && this.now() - p.at < 7 * day).map(p => p.id));
   }
 
+  /**
+   * Gerechten die de afgelopen drie weken zijn weggeklikt (Vervangen, of een ander gerecht op die
+   * dag gezet). Die komen niet steeds terug als je nog eens op Vervangen drukt.
+   */
+  #recentlyRejected(days = 21) {
+    return new Set(this.store.feedback(new Date(this.now() - days * day).toISOString())
+      .flatMap(f => f.kind === 'meal-rejected' && f.recipeId ? [f.recipeId] : []));
+  }
+
   /** De AI stelt de open dagen samen; nieuwe gerechten zoekt Weekmand op (hooguit drie tegelijk). */
-  async #proposeWithAi(dates: string[], fixed: Record<string, string>, wishText: string, wish: ReturnType<typeof parseWish>, recent: string[]) {
+  async #proposeWithAi(dates: string[], fixed: Record<string, string>, wishText: string, wish: ReturnType<typeof parseWish>, recent: string[], rejected = new Set<string>()) {
     const open = dates.filter(d => !fixed[d]);
     const h = this.household;
-    const pool = allowedRecipes(this.#withFavorites(this.catalog.recipes()), h, this.avoid, wish);
+    const pool = allowedRecipes(this.#withFavorites(this.catalog.recipes()), h, this.avoid, wish).filter(r => !rejected.has(r.id));
     const name = (id: string) => this.catalog.recipe(id)?.name ?? id;
     const ratings = [...this.#latestRatings()];
     const people = [`${h.adults} volwassenen`, h.children ? `${h.children} kinderen` : '', h.toddlers ? `${h.toddlers} peuter(s)` : ''].filter(Boolean).join(', ');
@@ -577,13 +590,15 @@ export class Weekmand {
       favorites: ratings.filter(([, r]) => r.rating === 1).map(([id]) => name(id)).slice(0, 20),
       disliked: ratings.filter(([, r]) => r.rating === -1).map(([id, r]) => name(id) + (r.reason ? ` (${r.reason})` : '')).slice(0, 20),
       known: pool.slice(0, 150).map(r => ({ id: r.id, name: r.name, tags: r.tags.slice(0, 5) })),
+      rejected: [...rejected].map(name).slice(0, 40),
     };
     const ideas = await withTimeout(this.menuPlanner!(request), 60_000);
     if (!ideas?.length) return null;
     const chosen = { ...fixed };
     const used = new Set(Object.values(chosen));
-    const fits = (r: Recipe, date: string) => !used.has(r.id) && allowedRecipes([r], h, this.avoid, wish).length > 0 && allowedOn(r, date, this.avoid);
+    const fits = (r: Recipe, date: string) => !used.has(r.id) && !rejected.has(r.id) && allowedRecipes([r], h, this.avoid, wish).length > 0 && allowedOn(r, date, this.avoid);
     let known = 0, web = 0, written = 0;
+    const sites = new Set<string>();
     const fresh: Extract<MenuIdea, { name: string }>[] = [];
     for (const idea of ideas) {
       if (!open.includes(idea.date) || chosen[idea.date]) continue;
@@ -592,31 +607,32 @@ export class Weekmand {
         if (r && fits(r, idea.date)) { chosen[idea.date] = r.id; used.add(r.id); known++; }
       } else fresh.push(idea);
     }
-    const made = await mapLimit(fresh, 3, idea => this.#newRecipe(idea).catch(error => { console.error('Nieuw recept', idea.name + ':', (error as Error).message); return null; }));
+    const made = await mapLimit(fresh, 3, idea => withTimeout(this.#newRecipe(idea), 90_000).catch(error => { console.error('Nieuw recept', idea.name + ':', (error as Error).message); return null; }));
     fresh.forEach((idea, i) => {
       const found = made[i];
       if (!found || !fits(found.recipe, idea.date)) return;
       chosen[idea.date] = found.recipe.id;
       used.add(found.recipe.id);
-      if (found.how === 'web') web++; else if (found.how === 'ai') written++; else known++;
+      if (found.how === 'web') { web++; sites.add(found.site ?? 'een receptensite'); } else if (found.how === 'ai') written++; else known++;
     });
     if (!known && !web && !written) return null;
     const fresh2 = web + written;
-    const how = [web ? `${web} van ${RECIPE_SITE.name}` : '', written ? `${written} door de AI geschreven` : ''].filter(Boolean).join(', ');
+    const how = [web ? `${web} van ${[...sites].join(' en ')}` : '', written ? `${written} door de AI geschreven` : ''].filter(Boolean).join(', ');
     const rest = open.length - known - fresh2;
     const note = `Menu met AI: ${fresh2} ${fresh2 === 1 ? 'nieuw gerecht' : 'nieuwe gerechten'}${how ? ` (${how})` : ''} en ${known} uit je eigen recepten.` +
       (rest > 0 ? ` ${rest} ${rest === 1 ? 'dag' : 'dagen'} vulde Weekmand zelf aan.` : '');
     return { chosen, note };
   }
 
-  /** Een nieuw gerecht: eerst op de receptensite, anders laat Weekmand de AI het recept schrijven. */
-  async #newRecipe(idea: { name: string; query: string; tags: string[] }): Promise<{ recipe: Recipe; how: 'web' | 'ai' | 'known' } | null> {
+  /** Een nieuw gerecht: eerst op de receptensites, anders laat Weekmand de AI het recept schrijven. */
+  async #newRecipe(idea: { name: string; query: string; tags: string[] }): Promise<{ recipe: Recipe; how: 'web' | 'ai' | 'known'; site?: string } | null> {
     const same = this.catalog.recipes().find(r => normalize(r.name) === normalize(idea.name));
     if (same) return { recipe: same, how: 'known' };
     const preview = await this.webRecipe(idea.query || idea.name).catch(() => null);
     if (preview) {
+      const site = siteOf(preview.url);
       const before = preview.url ? this.catalog.recipes().find(r => r.steps.includes('Bron: ' + preview.url)) : undefined;
-      if (before) return { recipe: before, how: 'web' };
+      if (before) return { recipe: before, how: 'web', ...(site ? { site } : {}) };
       const lines = preview.lines.filter(l => l.status !== 'overgeslagen' && l.amount > 0).slice(0, 30);
       if (lines.length >= 2) {
         const recipe = this.catalog.addRecipe({
@@ -624,7 +640,7 @@ export class Weekmand {
           tags: [...new Set([...preview.tags.map(t => t.toLowerCase()), ...idea.tags, 'online'])].slice(0, 10),
           ingredients: lines.map(l => ({ name: l.key ? this.catalog.ingredient(l.key)?.name ?? l.name : l.name, amount: l.amount, unit: l.unit })),
         }, 'web');
-        return { recipe, how: 'web' };
+        return { recipe, how: 'web', ...(site ? { site } : {}) };
       }
     }
     if (!this.recipeAdapter) return null;
@@ -635,8 +651,9 @@ export class Weekmand {
     return { recipe: this.catalog.addRecipe({ ...adapted, id, tags: [...new Set([...(adapted.tags ?? []), ...idea.tags])].slice(0, 10) }, 'ai'), how: 'ai' };
   }
 
-  #reject(meal: Meal) {
-    if (meal.status !== 'proposed') return;
+  /** Een gerecht weggeklikt. Een ander gerecht op de dag zetten telt alleen bij een voorstel; Vervangen altijd. */
+  #reject(meal: Meal, always = false) {
+    if (meal.status !== 'proposed' && !always) return;
     const recipe = this.catalog.recipe(meal.recipeId);
     this.#feedback({ at: new Date(this.now()).toISOString(), kind: 'meal-rejected', recipeId: meal.recipeId, tags: recipe?.tags ?? [], weekday: weekday(meal.date), week: isoWeek(meal.date) });
   }
@@ -670,43 +687,87 @@ export class Weekmand {
     return { date: input.date, day: dayName(input.date), recipe: this.#recipeView(recipe), servings, ...(warning ? { warning } : {}) };
   }
 
-  /** Vervang een gerecht door een ander voorstel ("liever iets anders"). */
+  /** Vervang een gerecht door een ander voorstel ("liever iets anders"), optioneel met een wens. */
   async swapMeal(date: string, wish = '') {
-    const meal = this.store.meal(date);
-    check(meal, 'Op die dag staat geen maaltijd.');
-    this.#reject(meal);
+    check(this.store.meal(date), 'Op die dag staat geen maaltijd.');
+    const [swapped] = await this.#replace([date], wish);
+    return { date, day: dayName(date), recipe: this.#recipeView(this.catalog.recipe(swapped.recipeId)!) };
+  }
+
+  /**
+   * Gerechten vervangen door iets anders. Met een AI bedenkt die nieuwe gerechten die bij de rest
+   * van de week passen; Weekmand zoekt ze op een receptensite op of laat de AI het recept schrijven.
+   * Wat de AI niet invult (of zonder AI), kiest Weekmand uit de eigen recepten. Wat de afgelopen
+   * drie weken is weggeklikt, komt niet terug, tenzij er echt niets anders past.
+   */
+  async #replace(dates: string[], wish: string): Promise<{ date: string; recipeId: string; from: string }[]> {
+    const meals = dates.map(date => { const m = this.store.meal(date); check(m, `Op ${date} staat geen gerecht.`); return m; });
+    for (const m of meals) this.#reject(m, true);
+    const rejected = this.#recentlyRejected();
+    for (const m of meals) rejected.add(m.recipeId);
+    const parsed = parseWish(wish, word => word.length > 2 ? this.catalog.resolve(word)?.key : undefined);
+    let ai: Record<string, string> = {};
+    if (this.menuPlanner) {
+      const sorted = [...dates].sort();
+      // De rest van de week (een week ervoor en erna) staat vast: de AI kiest iets wat daarbij past.
+      const fixed = Object.fromEntries(this.store.meals(addDays(sorted[0], -7), addDays(sorted.at(-1)!, 7))
+        .filter(m => !dates.includes(m.date)).map(m => [m.date, m.recipeId]));
+      const all = [...new Set([...dates, ...Object.keys(fixed)])].sort();
+      const recent = this.store.recentRecipeIds(addDays(sorted[0], -21), sorted[0]);
+      // Ruim binnen de time-out van de webserver (180 s); duurt het langer, dan kiest Weekmand zelf.
+      const result = await withTimeout(this.#proposeWithAi(all, fixed, wish, parsed, [...recent, ...this.#recentlyProposed()], rejected), 150_000)
+        .catch(error => { console.error('Vervangen met AI:', (error as Error).message); return null; });
+      if (result) {
+        ai = result.chosen;
+        console.log('Vervangen: ' + result.note.replace(/^Menu met AI: /, ''));
+      } else console.log('Vervangen: de AI gaf geen bruikbaar voorstel; Weekmand koos uit de eigen recepten.');
+    }
+    const out: { date: string; recipeId: string; from: string }[] = [];
+    for (const m of meals) {
+      const recipeId = ai[m.date] && ai[m.date] !== m.recipeId ? ai[m.date] : await this.#pickOther(m, parsed, rejected);
+      this.store.saveMeal({ date: m.date, recipeId, servings: m.servings, status: 'proposed' });
+      out.push({ date: m.date, recipeId, from: m.recipeId });
+    }
+    // Wat nu is voorgesteld, telt mee bij een volgend voorstel ("niet weer hetzelfde").
+    this.store.update<{ id: string; at: number }[]>('proposalHistory', [], list => [...out.map(o => ({ id: o.recipeId, at: this.now() })), ...list].slice(0, 80));
+    this.changed();
+    return out;
+  }
+
+  /** Zonder AI: een ander recept uit de eigen recepten; liefst niets wat kort geleden is weggeklikt. */
+  async #pickOther(meal: Meal, wish: ReturnType<typeof parseWish>, rejected: Set<string>): Promise<string> {
+    const date = meal.date;
     const w = await this.window();
     const others = this.store.meals(addDays(date, -7), addDays(date, 7)).filter(m => m.date !== date).map(m => m.recipeId);
-    const wishParsed = parseWish(wish, word => word.length > 2 ? this.catalog.resolve(word)?.key : undefined);
     const fixed = Object.fromEntries(w.dates.filter(d => d !== date).flatMap(d => {
       const m = this.store.meal(d);
       return m ? [[d, m.recipeId]] : [];
     }));
-    const chosen = proposeMenu({
-      recipes: this.#withFavorites(this.catalog.recipes().filter(r => r.id !== meal.recipeId)), dates: [date], fixed, household: this.household, avoid: this.avoid,
-      recent: [...others, ...this.store.recentRecipeIds(addDays(date, -14), date)], wish: wishParsed,
+    const pick = (skip: (id: string) => boolean) => proposeMenu({
+      recipes: this.#withFavorites(this.catalog.recipes().filter(r => r.id !== meal.recipeId && !skip(r.id))), dates: [date], fixed, household: this.household, avoid: this.avoid,
+      recent: [...others, ...this.store.recentRecipeIds(addDays(date, -14), date)], wish,
       costPerPortion: r => this.recipeCost(r), ingredient: k => this.catalog.ingredient(k), seed: randomUUID(), bonus: r => this.#ratingBonus(r, others),
-    });
-    const recipeId = chosen[date];
+    })[date];
+    const recipeId = pick(id => rejected.has(id)) ?? pick(() => false);
     check(recipeId, 'Geen ander passend recept gevonden.');
-    this.store.saveMeal({ date, recipeId, servings: meal.servings, status: 'proposed' });
-    this.changed();
-    return { date, day: dayName(date), recipe: this.#recipeView(this.catalog.recipe(recipeId)!) };
+    return recipeId;
   }
 
   /**
    * Aangevinkte gerechten vervangen. Met een opmerking en een AI: een aangepast recept volgens die
-   * opmerking ("met kippenpoten", "zonder paprika", "iets vegetarisch"). Anders kiest Weekmand een
-   * ander recept uit de catalogus, met de opmerking als wens.
+   * opmerking ("met kippenpoten", "zonder paprika"). Anders iets nieuws: met een AI een nieuw
+   * gerecht (van een receptensite of door de AI geschreven), zonder AI een ander eigen recept; de
+   * opmerking geldt dan als wens ("iets met vis").
    */
   async replaceMeals(input: { dates?: unknown; note?: unknown }) {
     const dates = [...new Set(Array.isArray(input.dates) ? input.dates.map(String) : [])];
     check(dates.length >= 1 && dates.length <= 14, 'Vink één of meer gerechten aan.');
     const note = String(input.note ?? '').trim().slice(0, 300);
+    for (const date of dates) check(this.store.meal(date), `Op ${date} staat geen gerecht.`);
     const results: { date: string; day: string; from: string; to: string; how: 'aangepast' | 'ander recept' }[] = [];
+    const rest: string[] = [];
     for (const date of dates) {
-      const meal = this.store.meal(date);
-      check(meal, `Op ${date} staat geen gerecht.`);
+      const meal = this.store.meal(date)!;
       const old = this.catalog.recipe(meal.recipeId);
       let adapted: AdaptedRecipe | null = null;
       if (note && old && this.recipeAdapter) {
@@ -721,12 +782,14 @@ export class Weekmand {
         const recipe = this.catalog.addRecipe({ ...adapted, id }, 'ai');
         await this.setMeal({ date, recipeId: recipe.id, servings: meal.servings, ...(meal.note ? { note: meal.note } : {}) });
         results.push({ date, day: dayName(date), from: old?.name ?? meal.recipeId, to: recipe.name, how: 'aangepast' });
-      } else {
-        const swapped = await this.swapMeal(date, note);
-        results.push({ date, day: dayName(date), from: old?.name ?? meal.recipeId, to: swapped.recipe.name, how: 'ander recept' });
+      } else rest.push(date);
+    }
+    if (rest.length) {
+      for (const r of await this.#replace(rest, note)) {
+        results.push({ date: r.date, day: dayName(r.date), from: this.catalog.recipe(r.from)?.name ?? r.from, to: this.catalog.recipe(r.recipeId)!.name, how: 'ander recept' });
       }
     }
-    return results;
+    return results.sort((a, b) => dates.indexOf(a.date) - dates.indexOf(b.date));
   }
 
   /**

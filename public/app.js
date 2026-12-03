@@ -584,7 +584,7 @@ $('pick-bar').onsubmit = e => {
   e.preventDefault();
   const note = $('pick-note').value.trim();
   run(async () => {
-    if (note && S.ai) toast('Recept aanpassen… dit duurt even.');
+    if (S.ai) toast(note ? 'Recept aanpassen… dit duurt even.' : 'Nieuwe gerechten bedenken… dit duurt even.');
     const r = await api('meal/replace', { dates: [...picked], note });
     picked.clear();
     $('pick-note').value = '';
