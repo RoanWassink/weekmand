@@ -116,6 +116,12 @@ export class Scheduler {
         await app.labelProducts().catch(error => console.error('Producten indelen:', error.message));
         app.budgetAlerts();
       }
+      // Eén keer per dag (of als de voorraad verse internetrecepten onder 12 zakt): pool rustig aanvullen.
+      const webInterval = app.freshWebRecipeCount() < 12 ? 6 * 36e5 : 24 * 36e5;
+      if (process.env.WEB_RECIPES !== 'off' && app.now() - app.store.get<number>('webRecipesLastTry', 0) > webInterval) {
+        app.store.set('webRecipesLastTry', app.now());
+        await app.refreshWebRecipes({ count: 8 }).catch(error => console.error('Internetrecepten:', (error as Error).message));
+      }
       if (weekday(today) === 0 && app.store.get<string>('lastMaintenance', '') !== today && new Date(app.now()).getUTCHours() >= 2) {
         app.store.set('lastMaintenance', today);
         app.store.maintain(new Date(app.now() - 90 * 86_400_000).toISOString());

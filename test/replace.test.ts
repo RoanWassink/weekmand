@@ -52,15 +52,10 @@ test('vervangen onthoudt wat je wegklikte: dat komt drie weken niet terug', asyn
   }
   assert.equal(new Set(seen).size, seen.length, `geen herhaling: ${seen.join(', ')}`);
 
-  // De AI hoort wat er is weggeklikt; na drie weken is dat vergeten.
-  const rejected: (string[] | undefined)[] = [];
-  app.menuPlanner = async input => { rejected.push(input.rejected); return null; };
-  await app.proposeMenu();
-  assert.equal(rejected[0]?.length, 8);
-  assert.ok(rejected[0]!.includes('Shakshuka met pita'));
-  clock.now += 22 * 86_400_000;
-  await app.proposeMenu();
-  assert.deepEqual(rejected[1], []);
+  // Weggeklikte gerechten komen ook bij een nieuw menuvoorstel niet direct terug.
+  const menu = await app.proposeMenu({ replace: true });
+  const planned = menu.days.filter(d => d.inOrder && d.meal).map(d => d.meal!.id);
+  assert.ok(!planned.includes('shakshuka'), 'het weggeklikte gerecht komt niet meteen terug');
 });
 
 test('recept aanpassen via Mistral, en de chattool adapt_meal', async t => {

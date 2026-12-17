@@ -194,6 +194,9 @@
           <label>Avondmaaltijden per bestelling<input name="days" type="number" min="1" max="7" required></label>
           <label>Budget per bestelling (€)<input name="budget" type="number" min="1" max="2000" step="1" required></label>
         </div>
+        <label>Mix weekmenu <span class="muted small" id="favorite-share-label"></span>
+          <input name="favoriteShare" type="range" min="0" max="100" step="10" value="40">
+        </label>
         <label class="check"><input name="vegetarian" type="checkbox"> Vegetarisch</label>
         <label>Nooit gebruiken (ingrediënten, komma's)<input name="exclude" placeholder="bijv. champignons, koriander"></label>
         <button class="primary">Opslaan</button>

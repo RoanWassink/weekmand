@@ -34,7 +34,6 @@ app.receiptMatcher = (lines, ingredients) => assistant.matchReceiptLines(lines, 
 app.productClassifier = names => assistant.classifyProducts(names);
 app.receiptReader = (image, today) => assistant.readReceiptPhoto(image, today);
 app.recipeAdapter = (recipe, note) => assistant.adaptRecipe(recipe, note);
-app.menuPlanner = input => assistant.planMenu(input);
 app.productChooser = asks => assistant.chooseProducts(asks);
 app.linkReviewer = links => assistant.reviewProductLinks(links);
 const publicUrl = process.env.PUBLIC_URL;

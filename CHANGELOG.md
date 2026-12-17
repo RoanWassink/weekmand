@@ -2,6 +2,13 @@
 
 Per versie in gewone taal wat er voor jullie verandert. Nieuwste bovenaan. Het updatevenster in Weekmand laat deze punten zien.
 
+## 2.7.0 — 17 december 2026
+
+- Het weekmenu vult zich nu standaard met echte recepten van het internet (Lekker en Simpel en Leuke Recepten), gemixt met jullie eigen favorieten — zonder op de AI te hoeven wachten.
+- Onder Meer → Huishouden stel je zelf de verhouding in (standaard 40% favorieten en 60% nieuw van internet). De paar ingebouwde recepten gebruikt Weekmand alleen nog als nood-fallback.
+- Weekmand vult op de achtergrond rustig een voorraad verse internetrecepten aan, zodat "Stel menu voor" en "Vervangen" meteen iets nieuws opleveren.
+- De AI-assistent in de chat zoekt nu op verzoek echte recepten op internet (en in jullie favorieten) op basis van wat je vraagt, in plaats van zelf recepten te verzinnen.
+
 ## 2.6.0 — 3 december 2026
 
 - Vervangen vraagt nu de AI om een nieuw gerecht dat bij de rest van de week past. Weekmand zoekt het recept op een receptensite of laat de AI het schrijven. Zonder AI, of als die niets bruikbaars geeft, kiest Weekmand uit jullie eigen recepten.

@@ -143,10 +143,16 @@ export const tools: Tool[] = [
     run: async app => ({ approved: await app.approveMenu() }),
   },
   {
-    name: 'find_recipes', title: 'Recepten zoeken', readOnly: true,
-    description: 'Zoek recepten op naam, ingrediënt of tag (vegetarisch, vis, kip, mexicaans, italiaans, aziatisch, snel, kindvriendelijk, feest, soep …).',
+    name: 'find_recipes', title: 'Eigen recepten en favorieten zoeken', readOnly: true,
+    description: 'Zoek in de opgeslagen recepten en favorieten op naam, ingrediënt of tag (vegetarisch, vis, kip, mexicaans, italiaans, aziatisch, snel, kindvriendelijk, feest, soep …). Gebruik search_web_recipes om nieuwe recepten op internet te zoeken.',
     input: obj({ query: str('Zoekwoord.'), tag: str('Tag.') }),
-    run: async (app, a) => app.listRecipes(a.query ?? '', a.tag ?? '').slice(0, 25).map(r => ({ id: r.id, name: r.name, tags: r.tags, minutes: r.minutes, allowed: r.allowed, per_portion: euro(r.costPerPortionCents) })),
+    run: async (app, a) => app.listRecipes(a.query ?? '', a.tag ?? '').slice(0, 25).map(r => ({ id: r.id, name: r.name, source: r.source, tags: r.tags, minutes: r.minutes, allowed: r.allowed, per_portion: euro(r.costPerPortionCents) })),
+  },
+  {
+    name: 'search_web_recipes', title: 'Recepten op internet zoeken', readOnly: true,
+    description: 'Zoek echte recepten op Nederlandse receptensites (Lekker en Simpel, Leuke Recepten) op basis van wat de gebruiker vraagt (bijv. "bloemkool ovenschotel", "snelle pasta zalm", "mexicaanse wraps"). Geeft echte recepten terug met link, bereidingstijd en ingrediënten. Gebruik daarna import_recipe met de gekozen url en set_meal om het op het menu te zetten.',
+    input: obj({ query: str('Korte Nederlandse zoekterm, bijv. "kip tikka masala" of "vegetarische curry".'), limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Aantal resultaten (standaard 5).' } }, ['query']),
+    run: async (app, a) => ({ results: await app.searchWebRecipes(String(a.query ?? ''), a.limit ? Number(a.limit) : 5) }),
   },
   {
     name: 'import_recipe', title: 'Recept van een website importeren',

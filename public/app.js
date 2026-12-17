@@ -708,8 +708,6 @@ async function pickRecipe(date, servings) {
 
 $('propose-form').onsubmit = e => {
   e.preventDefault();
-  // Met een AI zoekt Weekmand ook nieuwe recepten op; dat duurt een halve minuut.
-  if (S.ai) toast('De AI stelt het menu samen en zoekt nieuwe recepten… dit duurt even.');
   run(async () => { const r = await api('menu/propose', { wish: $('wish').value, replace: $('replace').checked }); planStale = true; toast(r.note ?? 'Nieuw voorstel klaar.'); });
 };
 $('approve-menu').onclick = () => run(async () => { const r = await api('menu/approve', {}); toast(`${r.approved} maaltijden goedgekeurd.`); });
@@ -1729,9 +1727,18 @@ $('chat-form').onsubmit = e => {
 
 // ───────────── Meer ─────────────
 
+function formatMix(share) {
+  const n = Number(share);
+  if (n <= 0) return 'alleen nieuwe internetrecepten';
+  if (n >= 100) return 'alleen favorieten en eigen recepten';
+  return `${n}% favorieten · ${100 - n}% van internet`;
+}
+
 function renderMore() {
   const f = $('household-form').elements;
   for (const key of ['adults', 'children', 'toddlers', 'days', 'budget']) f[key].value = S.household[key];
+  f.favoriteShare.value = S.household.favoriteShare ?? 40;
+  $('favorite-share-label').textContent = '— ' + formatMix(f.favoriteShare.value);
   f.vegetarian.checked = S.household.vegetarian;
   f.exclude.value = S.household.exclude.map(ingredientName).join(', ');
   put($('rules'), ...(S.rules.length ? [el('h3', {}, 'Geleerde regels')] : []),
@@ -1746,13 +1753,17 @@ function renderMore() {
   renderIntegrations();
 }
 
+$('household-form').elements.favoriteShare.oninput = e => {
+  $('favorite-share-label').textContent = '— ' + formatMix(e.target.value);
+};
+
 $('household-form').onsubmit = e => {
   e.preventDefault();
   const f = e.target.elements;
   run(async () => {
     await api('household', {
       adults: Number(f.adults.value), children: Number(f.children.value), toddlers: Number(f.toddlers.value), days: Number(f.days.value),
-      budget: Number(f.budget.value), vegetarian: f.vegetarian.checked, exclude: f.exclude.value.split(',').map(s => s.trim()).filter(Boolean),
+      budget: Number(f.budget.value), favoriteShare: Number(f.favoriteShare.value), vegetarian: f.vegetarian.checked, exclude: f.exclude.value.split(',').map(s => s.trim()).filter(Boolean),
     });
     toast('Opgeslagen.'); planStale = true;
   });

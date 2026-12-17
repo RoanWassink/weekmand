@@ -251,16 +251,25 @@ export function previewRecipe(recipe: WebRecipe, catalog: Catalog): Preview {
   };
 }
 
-// ───────────── Zoeken op receptensites ─────────────
+// ───────────── Zoeken en ontdekken op receptensites ─────────────
 
 /**
- * Nieuwe recepten zoeken voor het menuvoorstel en voor Vervangen. Deze sites hebben een gewone
- * HTML-zoekpagina en zetten elk recept als schema.org/Recipe in de pagina; zo hoeven we niets na te
- * bootsen. Getest op 3 december 2026: 24Kitchen, Jumbo, Uit Pauline's Keuken, Brenda Kookt,
- * Kookmutsjes en Lekker Tafelen laden hun zoekresultaten met JavaScript; Eef Kookt Zo en Miljuschka
- * weigeren automatische bezoekers (403). Die blokkade omzeilen we niet.
+ * Nieuwe recepten zoeken en ontdekken voor het menuvoorstel, Vervangen en de AI-zoekassistent.
+ * Deze sites hebben gewone HTML-overzichts- en zoekpagina's en zetten elk recept als
+ * schema.org/Recipe in de pagina; zo hoeven we niets na te bootsen. Getest op 3 december 2026:
+ * 24Kitchen, Jumbo, Uit Pauline's Keuken, Brenda Kookt, Kookmutsjes en Lekker Tafelen laden hun
+ * zoekresultaten met JavaScript; Eef Kookt Zo en Miljuschka weigeren automatische bezoekers (403).
+ * Die blokkade omzeilen we niet.
  */
-export type RecipeSite = { name: string; host: string; search: (query: string) => string; links: (html: string) => string[] };
+export type BrowsePage = { url: string; tags?: string[] };
+export type RecipeSite = {
+  name: string;
+  host: string;
+  search: (query: string) => string;
+  browse?: BrowsePage[];
+  links: (html: string) => string[];
+};
+export type WebRecipeHit = { preview: Preview; site: string };
 const plus = (query: string) => encodeURIComponent(query).replace(/%20/g, '+');
 
 /** Alle links in de pagina die aan het patroon voldoen, in volgorde en zonder dubbele. */
@@ -270,7 +279,7 @@ function hrefs(html: string, pattern: RegExp): string[] {
   return links;
 }
 
-/** Lekker en Simpel: de receptlinks uit de zoekresultaten, in volgorde. */
+/** Lekker en Simpel: de receptlinks uit de zoek- en overzichtspagina's, in volgorde. */
 export function searchResults(html: string): string[] {
   const links: string[] = [];
   for (const tag of html.match(/<a\s[^>]*>/g) ?? []) {
@@ -282,9 +291,36 @@ export function searchResults(html: string): string[] {
 }
 
 export const RECIPE_SITES: RecipeSite[] = [
-  { name: 'Lekker en Simpel', host: 'www.lekkerensimpel.com', search: q => 'https://www.lekkerensimpel.com/?s=' + plus(q), links: searchResults },
-  // Recepten staan onder /recepten/; overzichtspagina's ("stamppot-recepten") en tips niet.
-  { name: 'Leuke Recepten', host: 'www.leukerecepten.nl', search: q => 'https://www.leukerecepten.nl/?s=' + plus(q), links: html => hrefs(html, /^https:\/\/www\.leukerecepten\.nl\/recepten\/[a-z0-9-]+\/$/) },
+  {
+    name: 'Lekker en Simpel',
+    host: 'www.lekkerensimpel.com',
+    search: q => 'https://www.lekkerensimpel.com/?s=' + plus(q),
+    browse: [
+      { url: 'https://www.lekkerensimpel.com/hoofdgerechten/' },
+      { url: 'https://www.lekkerensimpel.com/hoofdgerechten/page/2/' },
+      { url: 'https://www.lekkerensimpel.com/hoofdgerechten/page/3/' },
+      { url: 'https://www.lekkerensimpel.com/vegetarische-recepten/', tags: ['vegetarisch'] },
+      { url: 'https://www.lekkerensimpel.com/snelle-recepten/', tags: ['snel'] },
+      { url: 'https://www.lekkerensimpel.com/pastarecepten/', tags: ['italiaans'] },
+      { url: 'https://www.lekkerensimpel.com/ovenschotels/', tags: ['oven'] },
+    ],
+    links: searchResults,
+  },
+  {
+    name: 'Leuke Recepten',
+    host: 'www.leukerecepten.nl',
+    search: q => 'https://www.leukerecepten.nl/?s=' + plus(q),
+    // Recepten staan onder /recepten/; overzichtspagina's ("stamppot-recepten") en tips niet.
+    browse: [
+      { url: 'https://www.leukerecepten.nl/hoofdgerechten/' },
+      { url: 'https://www.leukerecepten.nl/hoofdgerechten/page/2/' },
+      { url: 'https://www.leukerecepten.nl/hoofdgerechten/page/3/' },
+      { url: 'https://www.leukerecepten.nl/vegetarische-recepten/', tags: ['vegetarisch'] },
+      { url: 'https://www.leukerecepten.nl/pasta-recepten/', tags: ['italiaans'] },
+      { url: 'https://www.leukerecepten.nl/ovenschotels/', tags: ['oven'] },
+    ],
+    links: html => hrefs(html, /^https:\/\/www\.leukerecepten\.nl\/recepten\/[a-z0-9-]+\/$/),
+  },
 ];
 
 /** De naam van de receptensite bij een link, als het een van onze sites is. */
@@ -292,14 +328,50 @@ export function siteOf(url: string | undefined) {
   try { return RECIPE_SITES.find(s => new URL(url ?? '').host === s.host)?.name; } catch { return undefined; }
 }
 
+/** Herken standaard Weekmand-tags uit naam, bestaande tags, bereidingstijd en ingrediënten van een webrecept. */
+export function inferWebTags(preview: Preview, catalog: Catalog): string[] {
+  const out = new Set<string>(preview.tags.map(t => normalize(t).replace(/ /g, '-')).filter(Boolean));
+  const text = normalize([preview.name, ...preview.tags].join(' '));
+  const addIf = (tag: string, re: RegExp) => { if (re.test(text)) out.add(tag); };
+  addIf('kip', /\b(kip\w*|kippen\w*)\b/);
+  addIf('vis', /\b(vis|zalm\w*|tonijn|kabeljauw|garnalen|garnaal|scampi|pangasius|tilapia|koolvis|makreel)\b/);
+  addIf('gehakt', /\b(gehakt\w*|balletjes|bolognese)\b/);
+  addIf('rund', /\b(rund\w*|biefstuk|stoofvlees|entrecote)\b/);
+  addIf('varken', /\b(varken\w*|spek\w*|ham|chorizo|rookworst|slavink|schnitzel)\b/);
+  addIf('italiaans', /\b(pasta|spaghetti|penne|lasagne|risotto|gnocchi|tagliatelle|macaroni|pizza|italiaans\w*|pesto|carbonara|bolognese)\b/);
+  addIf('mexicaans', /\b(mexicaans\w*|taco\w*|burrito\w*|enchilada\w*|quesadilla\w*|fajita\w*|chili|nachos?)\b/);
+  addIf('aziatisch', /\b(aziatisch\w*|wok\w*|noedels?|mie|nasi|bami|teriyaki|pad thai|thais\w*|chinees|japans\w*|sate|satay|ketjap|rendang)\b/);
+  addIf('indiaas', /\b(indiaas\w*|curry|tikka|masala|korma|naan|tandoori|dahl|dal)\b/);
+  addIf('mediterraan', /\b(grieks\w*|mediterraan\w*|gyros|tzatziki|moussaka|feta|halloumi|paella|spaans\w*)\b/);
+  addIf('midden-oosten', /\b(turks\w*|libanees\w*|shakshuka|falafel|shoarma|couscous|harissa|hummus|kebab)\b/);
+  addIf('hollands', /\b(stamppot|hutspot|boerenkool|andijvie|zuurkool|avg|hollands\w*|erwtensoep|snert)\b/);
+  addIf('soep', /\b(soep\w*|snert)\b/);
+  addIf('salade', /\b(salade\w*|maaltijdsalade)\b/);
+  addIf('oven', /\b(oven\w*|ovenschotel|gratin|lasagne|traybake)\b/);
+  if (preview.minutes > 0 && preview.minutes <= 30) out.add('snel');
+  // Controleer ook de ingrediënten voor vlees/vis (zodat eiwit-afwisseling en vegetarisch altijd kloppen).
+  const active = preview.lines.filter(l => l.status !== 'overgeslagen' && l.amount > 0);
+  const categories = active.map(l => (l.key ? catalog.ingredient(l.key)?.category : undefined) ?? '');
+  if (categories.includes('vis')) out.add('vis');
+  if (active.length >= 2 && !categories.includes('vlees') && !categories.includes('vis') && !['kip', 'vis', 'gehakt', 'rund', 'varken'].some(t => out.has(t))) {
+    out.add('vegetarisch');
+  }
+  out.add('online');
+  return [...out].slice(0, 12);
+}
+
+/** Filter voor niet-avondeten (gebak, desserts, drankjes) bij het automatisch ontdekken van hoofdgerechten. */
+const nonDinner = /\b(taart|cake|koekjes?|brownie|muffin|cupcake|dessert|toetje|tiramisu|ijsje|smoothie|cocktail|milkshake|ontbijt|pannenkoekentaart|gebak|traktatie|borrelhapje|sausje|dip)\b/i;
+
 const filler = new Set(['met', 'van', 'en', 'de', 'het', 'een', 'in', 'op', 'uit', 'recept']);
 /**
  * Alleen links waarin meer dan de helft van de woorden uit de zoekterm staat, de beste eerst.
  * Zoekpagina's tonen ook populaire of gesponsorde recepten, en "Indische hutspot" is geen
- * "hutspot met rookworst": dan schrijft de AI liever het recept dat hij bedoelde.
+ * "hutspot met rookworst".
  */
 export function rankLinks(links: string[], query: string): string[] {
   const words = normalize(query).split(' ').filter(w => w.length >= 3 && !filler.has(w));
+  if (!words.length) return links;
   return links.map((url, i) => {
     let path = '';
     try { path = new URL(url).pathname.toLowerCase(); } catch { /* geen geldige link */ }
@@ -307,29 +379,136 @@ export function rankLinks(links: string[], query: string): string[] {
   }).filter(l => l.score > 0 && l.score * 2 > words.length).sort((a, b) => b.score - a.score || a.i - b.i).map(l => l.url);
 }
 
-/**
- * Zoek een gerecht op de receptensites en lees het eerste bruikbare recept. Welke site eerst komt,
- * wisselt per gerecht (meer afwisseling); per site hooguit twee pagina's, samen hooguit 25 seconden.
- */
-export async function findWebRecipe(query: string, catalog: Catalog, fetcher: typeof fetch = fetch, sites = RECIPE_SITES): Promise<Preview | null> {
-  const q = query.trim().slice(0, 60);
-  if (!q || !sites.length) return null;
-  const start = [...normalize(q)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % sites.length;
-  const order = [...sites.slice(start), ...sites.slice(0, start)];
-  const deadline = Date.now() + 25_000;
-  for (const site of order) {
-    if (Date.now() > deadline) break;
-    let links: string[];
-    try {
-      links = rankLinks(site.links((await fetchPage(site.search(q), fetcher)).html), q);
-    } catch { continue; /* deze site is even niet bereikbaar: de volgende */ }
-    for (const url of links.slice(0, 2)) {
+async function fetchPreviews(urls: string[], catalog: Catalog, opts: { limit: number; deadline: number; fetcher: typeof fetch; skipNonDinner?: boolean; siteFor: (url: string) => string }): Promise<WebRecipeHit[]> {
+  const results: WebRecipeHit[] = [];
+  let cursor = 0;
+  const worker = async () => {
+    while (results.length < opts.limit && Date.now() < opts.deadline) {
+      const url = urls[cursor++];
+      if (!url) break;
       try {
-        const page = await fetchPage(url, fetcher);
+        const page = await fetchPage(url, opts.fetcher);
         const recipe = extractRecipe(page.html, page.url);
-        if (recipe) return previewRecipe(recipe, catalog);
+        if (!recipe) continue;
+        if (opts.skipNonDinner && nonDinner.test(recipe.name + ' ' + recipe.tags.join(' '))) continue;
+        const preview = previewRecipe(recipe, catalog);
+        const usable = preview.lines.filter(l => l.status !== 'overgeslagen' && l.amount > 0);
+        if (usable.length < 2) continue;
+        preview.tags = inferWebTags(preview, catalog);
+        if (results.length < opts.limit) results.push({ preview, site: opts.siteFor(page.url) });
       } catch { /* volgende resultaat */ }
     }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, urls.length) }, () => worker()));
+  return results;
+}
+
+/**
+ * Zoek recepten op de receptensites en geef maximaal `limit` bruikbare recepten terug.
+ * Welke site eerst komt wisselt per zoekterm; samen hooguit 18 seconden.
+ */
+export async function findWebRecipes(
+  query: string,
+  catalog: Catalog,
+  opts: { limit?: number; excludeUrls?: Set<string>; fetcher?: typeof fetch; sites?: RecipeSite[] } = {},
+): Promise<WebRecipeHit[]> {
+  const q = query.trim().slice(0, 60);
+  const sites = opts.sites ?? RECIPE_SITES;
+  const limit = Math.max(1, Math.min(12, opts.limit ?? 5));
+  if (!q || !sites.length) return [];
+  const fetcher = opts.fetcher ?? fetch;
+  const exclude = opts.excludeUrls ?? new Set<string>();
+  const start = [...normalize(q)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % sites.length;
+  const order = [...sites.slice(start), ...sites.slice(0, start)];
+  const deadline = Date.now() + 18_000;
+  const perSite = await Promise.all(order.map(async site => {
+    try {
+      const html = (await fetchPage(site.search(q), fetcher)).html;
+      return { site, links: rankLinks(site.links(html), q).filter(u => !exclude.has(u)) };
+    } catch {
+      return { site, links: [] as string[] };
+    }
+  }));
+  // Om en om links van elke site, zodat meerdere sites aan bod komen.
+  const interleaved: string[] = [];
+  const siteByUrl = new Map<string, string>();
+  const maxLen = Math.max(0, ...perSite.map(p => p.links.length));
+  for (let i = 0; i < maxLen && interleaved.length < limit * 3; i++) {
+    for (const p of perSite) {
+      const u = p.links[i];
+      if (u && !siteByUrl.has(u)) { siteByUrl.set(u, p.site.name); interleaved.push(u); }
+    }
   }
-  return null;
+  return fetchPreviews(interleaved, catalog, {
+    limit, deadline, fetcher, siteFor: url => siteByUrl.get(url) ?? siteOf(url) ?? 'receptensite',
+  });
+}
+
+/**
+ * Zoek één gerecht op de receptensites en lees het eerste bruikbare recept.
+ */
+export async function findWebRecipe(query: string, catalog: Catalog, fetcher: typeof fetch = fetch, sites = RECIPE_SITES): Promise<Preview | null> {
+  const hits = await findWebRecipes(query, catalog, { limit: 1, fetcher, sites });
+  return hits[0]?.preview ?? null;
+}
+
+/**
+ * Ontdek verse hoofdgerechten direct van de overzichtspagina's van de receptensites (zonder AI).
+ * Past optioneel de categoriepagina's of zoekterm aan op basis van een weekwens.
+ */
+export async function discoverWebRecipes(
+  catalog: Catalog,
+  opts: { count?: number; excludeUrls?: Set<string>; wishTags?: string[]; query?: string; fetcher?: typeof fetch; sites?: RecipeSite[]; seed?: number } = {},
+): Promise<WebRecipeHit[]> {
+  const sites = opts.sites ?? RECIPE_SITES;
+  const count = Math.max(1, Math.min(16, opts.count ?? 6));
+  const fetcher = opts.fetcher ?? fetch;
+  const exclude = new Set(opts.excludeUrls ?? []);
+  const results: WebRecipeHit[] = [];
+
+  if (opts.query?.trim()) {
+    const hits = await findWebRecipes(opts.query.trim(), catalog, { limit: count, excludeUrls: exclude, fetcher, sites });
+    for (const h of hits) { results.push(h); if (h.preview.url) exclude.add(h.preview.url); }
+    if (results.length >= count) return results.slice(0, count);
+  }
+
+  const wishTags = new Set(opts.wishTags ?? []);
+  const seed = opts.seed ?? Math.floor(Date.now() / 60_000);
+  const pages: { site: RecipeSite; url: string }[] = [];
+  for (const site of sites) {
+    const browse = site.browse ?? [];
+    if (!browse.length) continue;
+    const matching = wishTags.size ? browse.filter(b => b.tags?.some(t => wishTags.has(t))) : [];
+    const general = browse.filter(b => !b.tags?.length);
+    const pool = matching.length ? matching : general.length ? general : browse;
+    const offset = seed % pool.length;
+    pages.push({ site, url: pool[offset].url });
+    if (pool.length > 1) pages.push({ site, url: pool[(offset + 1) % pool.length].url });
+  }
+  if (!pages.length) return results;
+
+  const deadline = Date.now() + 18_000;
+  const listed = await Promise.all(pages.slice(0, 4).map(async p => {
+    try {
+      const html = (await fetchPage(p.url, fetcher)).html;
+      return { site: p.site, links: p.site.links(html).filter(u => !exclude.has(u)) };
+    } catch {
+      return { site: p.site, links: [] as string[] };
+    }
+  }));
+
+  const interleaved: string[] = [];
+  const siteByUrl = new Map<string, string>();
+  const maxLen = Math.max(0, ...listed.map(l => l.links.length));
+  for (let i = 0; i < maxLen && interleaved.length < (count - results.length) * 4; i++) {
+    for (const l of listed) {
+      const u = l.links[(i + seed) % l.links.length];
+      if (u && !siteByUrl.has(u)) { siteByUrl.set(u, l.site.name); interleaved.push(u); }
+    }
+  }
+  const extra = await fetchPreviews(interleaved, catalog, {
+    limit: count - results.length, deadline, fetcher, skipNonDinner: true,
+    siteFor: url => siteByUrl.get(url) ?? siteOf(url) ?? 'receptensite',
+  });
+  return [...results, ...extra].slice(0, count);
 }

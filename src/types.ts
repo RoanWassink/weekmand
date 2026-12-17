@@ -59,6 +59,8 @@ export type Household = {
   exclude: string[];
   /** Aantal avondmaaltijden per bestelling. */
   days: number;
+  /** Gewenst aandeel favorieten/eigen recepten in het weekmenu (0–100%, standaard 40%; de rest komt van internet). */
+  favoriteShare?: number;
 };
 
 /** Een regel die het systeem heeft geleerd of die de gebruiker heeft ingesteld. */
